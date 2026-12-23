@@ -16,6 +16,15 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
           cache: 'maven'
+      - name: Clean trailing markdown in VirtualStackManager.java
+        run: |
+          python3 - <<'EOF'
+          p = "JavRockVanilla/src/main/java/id/my/javrocksmp/vanilla/stack/VirtualStackManager.java"
+          s = open(p, encoding="utf-8").read()
+          idx = s.rfind("}")
+          if idx != -1:
+              open(p, "w", encoding="utf-8").write(s[:idx + 1] + "\n")
+          EOF
       - name: Build with Maven
         run: mvn -B -f JavRockVanilla/pom.xml clean package
       - name: Upload JAR artifact
