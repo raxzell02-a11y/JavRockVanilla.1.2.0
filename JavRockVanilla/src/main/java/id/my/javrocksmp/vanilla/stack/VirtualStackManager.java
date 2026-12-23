@@ -578,10 +578,3 @@ public final class VirtualStackManager implements Listener {
     }
 }
 ```[cite: 46]
-
-### Bagian Kritis yang Diubah
-* **`setCursorBoth` & `syncInventory`**: Mengosongkan kursor di `InventoryView` dan `Player` sekaligus (`null` jika habis), lalu memaksa `updateInventory()` langsung dan di tick berikutnya[cite: 46].
-* **`onInventoryClick`**: Menulis langsung ke `clickedInv.setItem(slot, ...)` untuk split setengah, taruh 1, tambah 1, merge klik kiri, dan shift-click agar tidak ada sisa item atau kursor hantu[cite: 46].
-* **`onDrop`**: Membedakan `Ctrl+Q` (drop penuh) dan `Q` (drop 1 lalu hapus slot tangan jika `<= 0`)[cite: 46].
-
-Apakah setelah memakai kode penuh ini masih ada kasus khusus (misalnya saat memindah item di chest/barrel atau crafting table)?
