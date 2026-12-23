@@ -578,11 +578,3 @@ public final class VirtualStackManager implements Listener {
     }
 }
 ```[cite: 46]
-
-### Bagian yang Harus Diubah di File Kamu
-* **Lokasi file:** `JavRockVanilla/src/main/java/id/my/javrocksmp/vanilla/stack/VirtualStackManager.java`[cite: 46].
-* **Helper sinkronisasi (`setCursorBoth` & `syncInventory`):** Mengatur `view.setCursor` dan `player.setItemOnCursor` sekaligus, lalu memaksa `updateInventory()` langsung dan di tick berikutnya[cite: 46].
-* **Event `onCraftItem`:** Menggunakan `event.getView()` serta `setCursorBoth` + `syncInventory` agar hasil craft dan sisa bahan tidak nyangkut[cite: 46].
-* **Event `onInventoryClick`:** Menulis langsung ke `clickedInv.setItem(slot, ...)` untuk shift-click, split setengah, taruh 1, tambah 1, dan merge klik kiri, lalu mengosongkan kursor saat habis[cite: 46].
-* **Event `onInventoryDrag` & `onDrop`:** Menyeragamkan penghapusan kursor (`null`) saat sisa `0` serta membedakan drop penuh (`Ctrl+Q`) dan drop 1 (`Q`)[cite: 46].
-* **Bagian paling bawah:** Pastikan **tidak ada** baris ```` ``` ```` atau teks penjelasan setelah kurung kurawal `}` penutup kelas (ini yang bikin `javac` gagal di baris 580).
