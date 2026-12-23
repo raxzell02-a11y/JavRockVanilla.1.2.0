@@ -346,4 +346,242 @@ public final class VirtualStackManager implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onInventoryClick(InventoryClickEvent event) {
-        if (!(event.
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+        InventoryView view = event.getView();
+
+        if (event.getClickedInventory() instanceof CraftingInventory && event.getSlotType() == InventoryType.SlotType.RESULT) {
+            return;
+        }
+
+        Inventory clickedInv = event.getClickedInventory();
+        int slot = event.getSlot();
+        ItemStack cursor = view.getCursor();
+        ItemStack current = event.getCurrentItem();
+        boolean hasCursor = cursor != null && !cursor.getType().isAir();
+        boolean hasCurrent = current != null && !current.getType().isAir();
+
+        // Double click / collect to cursor
+        if (event.getClick() == ClickType.DOUBLE_CLICK || event.getAction() == InventoryAction.COLLECT_TO_CURSOR) {
+            ItemStack template = hasCursor ? cursor : (hasCurrent ? current : null);
+            if (template != null && isStackableEligible(template)) {
+                event.setCancelled(true);
+                collectMatchingStacks(player, view, template);
+            }
+            return;
+        }
+
+        // Fast double-left-click gather
+        if (event.getClick() == ClickType.LEFT) {
+            UUID uuid = player.getUniqueId();
+            long now = System.currentTimeMillis();
+            int rawSlot = event.getRawSlot();
+            Long prevTime = lastLeftClickTime.get(uuid);
+            Integer prevSlot = lastLeftClickRawSlot.get(uuid);
+            lastLeftClickTime.put(uuid, now);
+            lastLeftClickRawSlot.put(uuid, rawSlot);
+
+            ItemStack template = hasCursor ? cursor : (hasCurrent ? current : null);
+            if (prevTime != null && prevSlot != null && prevSlot == rawSlot && (now - prevTime) <= 350L
+                    && template != null && isStackableEligible(template)
+                    && (!hasCursor || !hasCurrent || isSameVirtualType(cursor, current))) {
+                event.setCancelled(true);
+                collectMatchingStacks(player, view, template);
+                return;
+            }
+        }
+
+        // Shift-click transfer
+        if (event.isShiftClick() && hasCurrent && isStackableEligible(current) && clickedInv != null) {
+            Inventory top = view.getTopInventory();
+            Inventory bottom = view.getBottomInventory();
+            Inventory target = clickedInv.equals(top) ? bottom : top;
+
+            if (target != null && target != clickedInv && !(target instanceof CraftingInventory)) {
+                int amount = getVirtualCount(current);
+                int left = mergeIntoInventory(target, current, amount);
+                if (left < amount) {
+                    event.setCancelled(true);
+                    clickedInv.setItem(slot, left <= 0 ? null : cloneWithCount(current, left));
+                    syncInventory(player);
+                    return;
+                }
+            }
+        }
+
+        // Right-click on empty cursor + virtual stack => split half
+        if (!hasCursor && hasCurrent && isStackableEligible(current) && event.getClick() == ClickType.RIGHT) {
+            int curCount = getVirtualCount(current);
+            if (curCount > 1 && clickedInv != null) {
+                int take = (curCount + 1) / 2;
+                int keep = curCount - take;
+                event.setCancelled(true);
+                setCursorBoth(player, view, cloneWithCount(current, take));
+                clickedInv.setItem(slot, keep <= 0 ? null : cloneWithCount(current, keep));
+                syncInventory(player);
+                return;
+            }
+        }
+
+        // Right-click with virtual cursor on empty slot => place 1, decrement cursor (remove if 0)
+        if (hasCursor && !hasCurrent && isStackableEligible(cursor) && event.getClick() == ClickType.RIGHT) {
+            int curCount = getVirtualCount(cursor);
+            if (clickedInv != null) {
+                event.setCancelled(true);
+                clickedInv.setItem(slot, cloneWithCount(cursor, 1));
+                if (curCount <= 1) {
+                    setCursorBoth(player, view, null);
+                } else {
+                    setCursorBoth(player, view, cloneWithCount(cursor, curCount - 1));
+                }
+                syncInventory(player);
+                return;
+            }
+        }
+
+        if (!hasCursor || !hasCurrent) return;
+        if (!isStackableEligible(cursor) || !isStackableEligible(current)) return;
+        if (!isSameVirtualType(cursor, current)) return;
+
+        int max = getMaxStack();
+        int curCount = getVirtualCount(current);
+        int addCount = getVirtualCount(cursor);
+
+        // Right-click same virtual type => add 1 to slot, subtract 1 from cursor (remove if 0)
+        if (event.getClick() == ClickType.RIGHT && curCount < max && clickedInv != null) {
+            event.setCancelled(true);
+            clickedInv.setItem(slot, cloneWithCount(current, curCount + 1));
+            if (addCount <= 1) {
+                setCursorBoth(player, view, null);
+            } else {
+                setCursorBoth(player, view, cloneWithCount(cursor, addCount - 1));
+            }
+            syncInventory(player);
+            return;
+        }
+
+        // Left-click same virtual type => merge into slot, subtract moved amount from cursor (remove if 0)
+        if (event.getClick() == ClickType.LEFT && curCount < max && clickedInv != null) {
+            event.setCancelled(true);
+            int move = Math.min(max - curCount, addCount);
+            clickedInv.setItem(slot, cloneWithCount(current, curCount + move));
+            int rem = addCount - move;
+            setCursorBoth(player, view, rem <= 0 ? null : cloneWithCount(cursor, rem));
+            syncInventory(player);
+            return;
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onInventoryDrag(InventoryDragEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+
+        ItemStack oldCursor = event.getOldCursor();
+        if (!isStackableEligible(oldCursor)) return;
+
+        int cursorTotal = getVirtualCount(oldCursor);
+        if (cursorTotal <= 0) return;
+
+        Map<Integer, ItemStack> newItems = event.getNewItems();
+        if (newItems.isEmpty()) return;
+
+        InventoryView view = event.getView();
+        int max = getMaxStack();
+        DragType type = event.getType();
+
+        List<Integer> validSlots = new ArrayList<>();
+        Map<Integer, Integer> existingCounts = new LinkedHashMap<>();
+        for (Integer rawSlot : newItems.keySet()) {
+            if (rawSlot == 0 && view.getTopInventory() instanceof CraftingInventory) continue;
+            ItemStack existing = view.getItem(rawSlot);
+            boolean empty = existing == null || existing.getType().isAir();
+            if (empty) {
+                validSlots.add(rawSlot);
+                existingCounts.put(rawSlot, 0);
+            } else if (isStackableEligible(existing) && isSameVirtualType(existing, oldCursor)) {
+                int cur = getVirtualCount(existing);
+                if (cur < max) {
+                    validSlots.add(rawSlot);
+                    existingCounts.put(rawSlot, cur);
+                }
+            }
+        }
+
+        if (validSlots.isEmpty()) {
+            event.setCancelled(true);
+            return;
+        }
+
+        event.setCancelled(true);
+
+        int remaining = cursorTotal;
+
+        if (type == DragType.SINGLE) {
+            for (Integer rawSlot : validSlots) {
+                if (remaining <= 0) break;
+                int cur = existingCounts.get(rawSlot);
+                int space = max - cur;
+                if (space <= 0) continue;
+                int add = Math.min(1, Math.min(space, remaining));
+                view.setItem(rawSlot, cloneWithCount(oldCursor, cur + add));
+                remaining -= add;
+            }
+        } else if (type == DragType.EVEN) {
+            int slotCount = validSlots.size();
+            int baseShare = remaining / slotCount;
+            if (baseShare <= 0) {
+                setCursorBoth(player, view, cloneWithCount(oldCursor, remaining));
+                syncInventory(player);
+                return;
+            }
+            for (Integer rawSlot : validSlots) {
+                int cur = existingCounts.get(rawSlot);
+                int space = max - cur;
+                int add = Math.min(baseShare, space);
+                if (add > 0) {
+                    view.setItem(rawSlot, cloneWithCount(oldCursor, cur + add));
+                    remaining -= add;
+                }
+            }
+        } else {
+            return;
+        }
+
+        setCursorBoth(player, view, remaining <= 0 ? null : cloneWithCount(oldCursor, remaining));
+        syncInventory(player);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onDrop(PlayerDropItemEvent event) {
+        Item itemEntity = event.getItemDrop();
+        ItemStack dropped = itemEntity.getItemStack();
+        if (!isStackableEligible(dropped)) return;
+
+        Player player = event.getPlayer();
+        int slot = player.getInventory().getHeldItemSlot();
+        ItemStack hand = player.getInventory().getItem(slot);
+        if (hand == null || hand.getType().isAir() || !isSameVirtualType(hand, dropped)) return;
+
+        int handTotal = getVirtualCount(hand);
+        int droppedTotal = getVirtualCount(dropped);
+        boolean fullStackDrop = droppedTotal > 1 || handTotal <= 1;
+
+        if (fullStackDrop) {
+            itemEntity.setItemStack(cloneWithCount(hand, handTotal));
+            player.getInventory().setItem(slot, null);
+        } else {
+            itemEntity.setItemStack(cloneWithCount(hand, 1));
+            int next = handTotal - 1;
+            player.getInventory().setItem(slot, next <= 0 ? null : cloneWithCount(hand, next));
+        }
+
+        syncInventory(player);
+    }
+}
+```[cite: 46]
+
+### Bagian Kritis yang Diubah
+* **`setCursorBoth` & `syncInventory`**: Mengosongkan kursor di `InventoryView` dan `Player` sekaligus (`null` jika habis), lalu memaksa `updateInventory()` langsung dan di tick berikutnya[cite: 46].
+* **`onInventoryClick`**: Menulis langsung ke `clickedInv.setItem(slot, ...)` untuk split setengah, taruh 1, tambah 1, merge klik kiri, dan shift-click agar tidak ada sisa item atau kursor hantu[cite: 46].
+* **`onDrop`**: Membedakan `Ctrl+Q` (drop penuh) dan `Q` (drop 1 lalu hapus slot tangan jika `<= 0`)[cite: 46].
+
+Apakah setelah memakai kode penuh ini masih ada kasus khusus (misalnya saat memindah item di chest/barrel atau crafting table)?
